@@ -24,7 +24,21 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.backends import default_backend
 
-LOG_FILE = f"log{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+def get_output_dir():
+    """Obtiene un directorio seguro de escritura para logs y reportes junto al ejecutable o script."""
+    if getattr(sys, 'frozen', False):
+        base_dir = os.path.dirname(os.path.abspath(sys.executable))
+    else:
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+    if os.access(base_dir, os.W_OK):
+        return base_dir
+    cwd = os.getcwd()
+    if os.access(cwd, os.W_OK):
+        return cwd
+    return os.path.expanduser("~")
+
+LOG_FILENAME = f"log{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+LOG_FILE = os.path.join(get_output_dir(), LOG_FILENAME)
 CHUNK_SIZE = 1024 * 1024  # 1 MiB por chunk para no cargar archivos grandes en memoria
 
 IS_WINDOWS = sys.platform.startswith('win')
@@ -80,17 +94,54 @@ def relanzar_como_administrador():
 
 
 def get_resource_path(relative_path):
-    """Obtiene la ruta absoluta de un recurso, compatible con PyInstaller y ejecución directa."""
+    """Obtiene la ruta absoluta de un recurso, compatible con PyInstaller (onefile/onedir) y ejecución directa."""
     base_path = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base_path, relative_path)
+    target = os.path.join(base_path, relative_path)
+    if not os.path.exists(target):
+        # En modo onedir o si el archivo está junto al ejecutable
+        exe_dir = os.path.dirname(sys.executable)
+        alt = os.path.join(exe_dir, relative_path)
+        if os.path.exists(alt):
+            return alt
+    return target
 
 def asegurar_escritura(path):
-    """Garantiza permisos de lectura y escritura sobre el archivo o directorio."""
+    """Garantiza permisos de lectura y escritura sobre el archivo o directorio sin seguir enlaces simbólicos."""
     try:
-        if os.path.exists(path):
-            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        if os.path.islink(path) or not os.path.exists(path):
+            return
+        modo_actual = os.stat(path).st_mode
+        if os.path.isdir(path):
+            os.chmod(path, modo_actual | stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+        else:
+            os.chmod(path, modo_actual | stat.S_IWRITE | stat.S_IREAD)
     except Exception:
         pass
+
+def _resolver_disco_base_linux(dev_source):
+    """Resuelve el nombre del disco físico padre (ej. 'sda', 'nvme0n1') a partir de una partición, volumen LVM, LUKS o subvolumen Btrfs."""
+    if not dev_source:
+        return None
+    # Limpiar sufijos de subvolúmenes Btrfs como /dev/nvme0n1p2[/@]
+    dev_clean = dev_source.split('[')[0].strip()
+    if not dev_clean or not dev_clean.startswith('/dev/'):
+        return None
+    try:
+        # lsblk -l -s recorre la jerarquía inversa en formato plano sin caracteres de árbol
+        out = subprocess.check_output(['lsblk', '-l', '-no', 'NAME,TYPE', '-s', dev_clean], stderr=subprocess.DEVNULL).decode().strip()
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == 'disk':
+                return parts[0].strip()
+    except Exception:
+        pass
+    try:
+        pk = subprocess.check_output(['lsblk', '-no', 'PKNAME', dev_clean], stderr=subprocess.DEVNULL).decode().strip()
+        if pk:
+            return pk.splitlines()[0].strip()
+    except Exception:
+        pass
+    return os.path.basename(dev_clean)
 
 def get_disk_info(target_path):
     info = {'Brand': 'Unknown', 'Model': 'Unknown', 'Serial': 'Unknown', 'Size': 'Unknown'}
@@ -100,11 +151,13 @@ def get_disk_info(target_path):
             check_path = abs_path
             while not os.path.exists(check_path) and os.path.dirname(check_path) != check_path:
                 check_path = os.path.dirname(check_path)
-            dev = subprocess.check_output(['findmnt', '-n', '-o', 'SOURCE', '-T', check_path]).decode().strip()
-            if dev:
-                pk = subprocess.check_output(['lsblk', '-no', 'PKNAME', dev]).decode().strip()
-                disk_dev = f"/dev/{pk}" if pk else dev
-                out = subprocess.check_output(['lsblk', '-b', '-J', '-d', '-o', 'NAME,MODEL,SERIAL,VENDOR,SIZE', disk_dev]).decode().strip()
+            dev = subprocess.check_output(['findmnt', '-n', '-v', '-o', 'SOURCE', '-T', check_path], stderr=subprocess.DEVNULL).decode().strip()
+            if not dev or not dev.startswith('/dev/'):
+                dev = subprocess.check_output(['findmnt', '-n', '-v', '-o', 'SOURCE', '/'], stderr=subprocess.DEVNULL).decode().strip()
+            if dev and dev.startswith('/dev/'):
+                pk = _resolver_disco_base_linux(dev)
+                disk_dev = f"/dev/{pk}" if pk else dev.split('[')[0].strip()
+                out = subprocess.check_output(['lsblk', '-b', '-J', '-d', '-o', 'NAME,MODEL,SERIAL,VENDOR,SIZE', disk_dev], stderr=subprocess.DEVNULL).decode().strip()
                 if out:
                     data = json.loads(out).get('blockdevices', [])
                     if data:
@@ -128,7 +181,7 @@ def get_disk_info(target_path):
         # Windows
         try:
             drive_letter = os.path.splitdrive(os.path.abspath(target_path))[0].replace(':', '')
-            if not drive_letter:
+            if not drive_letter or len(drive_letter) != 1 or not drive_letter.isalpha():
                 cmd = 'powershell "Get-Disk | Select-Object Model, SerialNumber, Manufacturer, Size | Select-Object -First 1 | ConvertTo-Json"'
             else:
                 cmd = f'powershell "Get-Partition -DriveLetter {drive_letter} | Get-Disk | Select-Object Model, SerialNumber, Manufacturer, Size | ConvertTo-Json"'
@@ -165,8 +218,8 @@ def get_system_drive_number():
     """Detecta el identificador del disco físico que aloja el sistema operativo (C: en Windows o / en Linux)."""
     if IS_LINUX:
         try:
-            root_dev = subprocess.check_output(['findmnt', '-n', '-o', 'SOURCE', '/']).decode().strip()
-            return subprocess.check_output(['lsblk', '-no', 'PKNAME', root_dev]).decode().strip()
+            root_dev = subprocess.check_output(['findmnt', '-n', '-v', '-o', 'SOURCE', '/']).decode().strip()
+            return _resolver_disco_base_linux(root_dev)
         except Exception:
             return None
     else:
@@ -276,12 +329,25 @@ def es_ruta_critica(path):
     except Exception:
         p_real = os.path.abspath(p_clean)
 
+    # Evitar que el programa borre su propio directorio de ejecución o un directorio padre que lo contenga
+    try:
+        app_dir = os.path.realpath(get_output_dir())
+        if os.path.commonpath([p_real, app_dir]) == p_real:
+            return True, f"Directorio en uso por la aplicación Erase ({p_real})"
+    except Exception:
+        pass
+
+    home_real = os.path.realpath(os.path.expanduser("~"))
+
     if IS_WINDOWS:
         p_norm = p_real.rstrip('\\/').upper()
         drive, rest = os.path.splitdrive(p_norm)
         # Raíz de la unidad (ej. "C:" o "C:\")
         if not rest or rest in ['\\', '/'] or p_norm == drive:
             return True, f"Raíz completa de la unidad ({drive}\\)"
+
+        if p_norm == home_real.rstrip('\\/').upper():
+            return True, f"Directorio raíz del perfil de usuario ({home_real})"
 
         sys_drive = os.environ.get('SystemDrive', 'C:').rstrip('\\/') + '\\'
         rutas_sistema = [
@@ -304,7 +370,12 @@ def es_ruta_critica(path):
         p_norm = p_real.rstrip('/')
         if not p_norm or p_norm == '/':
             return True, "Directorio raíz del sistema (/)"
-        rutas_bloqueadas = ['/bin', '/boot', '/dev', '/etc', '/lib', '/lib32', '/lib64', '/proc', '/root', '/sbin', '/sys', '/usr', '/var']
+        if p_norm == home_real.rstrip('/'):
+            return True, f"Directorio raíz del usuario ({home_real})"
+        rutas_contenedoras = ['/home', '/media', '/mnt', '/opt', '/srv', '/tmp']
+        if p_norm in rutas_contenedoras:
+            return True, f"Directorio contenedor del sistema ({p_norm})"
+        rutas_bloqueadas = ['/bin', '/boot', '/dev', '/etc', '/lib', '/lib32', '/lib64', '/proc', '/root', '/run', '/sbin', '/snap', '/sys', '/usr', '/var']
         for bloqueada in rutas_bloqueadas:
             if p_norm == bloqueada or p_norm.startswith(bloqueada + '/'):
                 return True, f"Directorio protegido del sistema ({bloqueada})"
@@ -394,21 +465,23 @@ def create_pdf_report(directory, disk_info, hashes=None, status="EXITOSO", error
         if os.path.exists(logo_path):
             pdf.image(logo_path, x=16, y=17, w=40)
             pdf.ln(10)
-        pdf.set_font("Helvetica", size=10)
+        pdf.set_font("Helvetica", size=8)
         pdf.cell(0, 10, text="Powered by parablan", new_x="LMARGIN", new_y="NEXT", align='L')
         pdf.ln(7)
 
         pdf.set_font("Helvetica", "B", 14)
+        pdf.set_text_color(0,51,102)
         pdf.cell(0, 10, text="INFORME TÉCNICO DE BORRADO SEGURO", new_x="LMARGIN", new_y="NEXT", align='C')
         pdf.set_font("Helvetica", "B", 10)
         pdf.cell(0, 5, text="Constancia de sanitización de almacenamiento y destrucción irreversible de datos", new_x="LMARGIN", new_y="NEXT", align='C')
         pdf.ln(10)
 
         pdf.set_font("Helvetica", "B", 12)
-        pdf.cell(0, 10, text="| Informe de Borrado Seguro", new_x="LMARGIN", new_y="NEXT", align='L')
+        pdf.cell(0, 10, text="| Información General", new_x="LMARGIN", new_y="NEXT", align='L')
         pdf.ln(2)
         
         pdf.set_font("Helvetica", size=10)
+        pdf.set_text_color(0, 0, 0)
         pdf.cell(0, 5, text=f"Fecha y Hora: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", new_x="LMARGIN", new_y="NEXT")
         pdf.cell(0, 5, text=f"Sistema operativo donde se realizó el borrado: {sanitize_pdf_str(plataforma)}", new_x="LMARGIN", new_y="NEXT")
         pdf.cell(0, 5, text=f"Unidad o directorio borrado: {sanitize_pdf_str(directory)}", new_x="LMARGIN", new_y="NEXT")
@@ -416,8 +489,10 @@ def create_pdf_report(directory, disk_info, hashes=None, status="EXITOSO", error
         pdf.ln(2)
         
         pdf.set_font("Helvetica", "B", 12)
-        pdf.cell(0, 10, text="| Información del dispositivo", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_text_color(0,51,102)
+        pdf.cell(0, 10, text="| Información del Dispositivo", new_x="LMARGIN", new_y="NEXT")
         pdf.set_font("Helvetica", size=10)
+        pdf.set_text_color(0, 0, 0)
         pdf.cell(0, 5, text=f"Marca: {sanitize_pdf_str(disk_info.get('Brand', 'Unknown'))}", new_x="LMARGIN", new_y="NEXT")
         pdf.cell(0, 5, text=f"Modelo: {sanitize_pdf_str(disk_info.get('Model', 'Unknown'))}", new_x="LMARGIN", new_y="NEXT")
         pdf.cell(0, 5, text=f"Serial: {sanitize_pdf_str(disk_info.get('Serial', 'Unknown'))}", new_x="LMARGIN", new_y="NEXT")
@@ -436,16 +511,18 @@ def create_pdf_report(directory, disk_info, hashes=None, status="EXITOSO", error
             pdf.ln(2)
         
         pdf.set_font("Helvetica", "B", 12)
+        pdf.set_text_color(0,51,102)
         if status == "EXITOSO":
-            pdf.cell(0, 10, text="| DICTAMEN: El proceso de borrado seguro ha finalizado EXITOSAMENTE.", new_x="LMARGIN", new_y="NEXT", align='L')
+            pdf.cell(0, 10, text="| DICTAMEN: El proceso de borrado seguro ha finalizado Exitosamente.", new_x="LMARGIN", new_y="NEXT", align='L')
         elif status == "INCOMPLETO":
-            pdf.cell(0, 10, text="| DICTAMEN: El proceso ha finalizado con advertencias o INCOMPLETO.", new_x="LMARGIN", new_y="NEXT", align='L')
+            pdf.cell(0, 10, text="| DICTAMEN: El proceso ha finalizado con Advertencias.", new_x="LMARGIN", new_y="NEXT", align='L')
         else:
-            pdf.cell(0, 10, text="| DICTAMEN: El proceso de borrado seguro ha FALLADO.", new_x="LMARGIN", new_y="NEXT", align='L')
+            pdf.cell(0, 10, text="| DICTAMEN: El proceso de borrado seguro ha Fallado.", new_x="LMARGIN", new_y="NEXT", align='L')
         pdf.ln(2)
 
         if errores:
             pdf.set_font("Helvetica", "B", 9)
+            pdf.set_text_color(0, 0, 0)
             pdf.cell(0, 5, text="Incidencias documentadas durante el proceso:", new_x="LMARGIN", new_y="NEXT")
             pdf.set_font("Helvetica", size=8)
             for err in errores[:5]:
@@ -455,9 +532,11 @@ def create_pdf_report(directory, disk_info, hashes=None, status="EXITOSO", error
             pdf.ln(2)
 
         pdf.set_font("Helvetica", size=10)
-        pdf.multi_cell(0, 5, text=f"El detalle completo de los eventos y archivos procesados durante la sanitización se encuentra documentado en el archivo **{LOG_FILE}**, generado automáticamente. Este archivo contiene trazabilidad cronológica completa para fines de auditoría técnica y verificación de cumplimiento normativo.", markdown=True, align='J')
+        pdf.set_text_color(0, 0, 0)
+        log_display = sanitize_pdf_str(os.path.basename(LOG_FILE))
+        pdf.multi_cell(0, 5, text=f"El detalle completo de los eventos y archivos procesados durante la sanitización se encuentra documentado en el archivo **{log_display}**, generado automáticamente. Este archivo contiene trazabilidad cronológica completa para fines de auditoría técnica y verificación de cumplimiento normativo.", markdown=True, align='J')
 
-        filename = f"reporte_borrado_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
+        filename = os.path.join(get_output_dir(), f"reporte_borrado_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf")
         pdf.output(filename)
         escribir_log(f"Reporte PDF generado: {os.path.abspath(filename)}")
     except Exception as e:
@@ -484,11 +563,11 @@ def encabezado_log(directorio):
 def calcular_hash(path, algoritmo="sha256"):
     c = hashlib.new(algoritmo)
     with open(path, "rb") as f:
-        for bloque in iter(lambda: f.read(4096), b""):
+        for bloque in iter(lambda: f.read(CHUNK_SIZE), b""):
             c.update(bloque)
     return c.hexdigest()
 
-def escribir_patron(f, size, patron=None, bloque=4096):
+def escribir_patron(f, size, patron=None, bloque=CHUNK_SIZE):
     f.seek(0)
     last_log_time = time.time()
     patron_desc = "Aleatorio" if patron is None else f"0x{patron.hex()}"
@@ -654,6 +733,7 @@ def wipe_critical_sectors(path, total_size):
         escribir_log("Sectores críticos sobrescritos exitosamente.")
     except Exception as e:
         escribir_log(f"Error sobrescribiendo sectores críticos: {e}")
+        raise e
 
 def prepare_drive_diskpart(drive_number):
     """
@@ -985,6 +1065,22 @@ def wipe_physical_drive_dod_short(drive_info):
 
 def wipe_dod_short(path):
     nombre = os.path.basename(path)
+    asegurar_escritura(os.path.dirname(path))
+
+    # Evitar seguir enlaces simbólicos hacia archivos fuera del directorio o fallar en enlaces rotos
+    if os.path.islink(path):
+        escribir_log(f"Enlace simbólico detectado (sin seguir destino): {nombre}")
+        os.unlink(path)
+        escribir_log("Enlace simbólico eliminado.\n")
+        return
+
+    # Evitar bloqueos en archivos especiales del sistema de archivos (FIFOs, sockets, nodos)
+    if not os.path.isfile(path):
+        escribir_log(f"Archivo especial detectado: {nombre}")
+        os.unlink(path)
+        escribir_log("Archivo especial eliminado.\n")
+        return
+
     hash_inicial = calcular_hash(path)
     escribir_log(f"Archivo: {nombre}")
     escribir_log(f"Hash inicial: {hash_inicial}")
@@ -996,6 +1092,7 @@ def wipe_dod_short(path):
         escribir_log("Cifrado AES-GCM efímero finalizado.")
     except Exception as e:
         escribir_log(f"Error cifrando {path}: {e}")
+        raise e
 
     # Paso 2: DoD Short (0x00, 0xFF, aleatorio)
     size = os.path.getsize(path)
@@ -1005,16 +1102,31 @@ def wipe_dod_short(path):
     asegurar_escritura(path)
     with open(path, "r+b") as f:
         for i, patron in enumerate(patrones, start=1):
-            escribir_patron(f, size, patron)
+            escribir_patron(f, size, patron, bloque=CHUNK_SIZE)
             escribir_log(f"Pasada {i}/{len(patrones)} completada.")
     escribir_log("Proceso DoD Short finalizado.")
 
-    # Paso 3: Hash final y eliminación
+    # Paso 3: Hash final, ofuscación forense de metadatos (truncado + renombrado) y eliminación
     hash_final = calcular_hash(path)
     escribir_log(f"Hash final: {hash_final}")
 
     asegurar_escritura(path)
-    os.remove(path)
+    target_remove = path
+    try:
+        with open(path, "r+b") as f:
+            f.truncate(0)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except Exception:
+                pass
+        obfuscated_path = os.path.join(os.path.dirname(path), f"0000_{os.urandom(6).hex()}.tmp")
+        os.rename(path, obfuscated_path)
+        target_remove = obfuscated_path
+    except Exception:
+        target_remove = path
+
+    os.remove(target_remove)
     escribir_log("Archivo eliminado.\n")
 
 def wipe_directory(directorio):
@@ -1022,7 +1134,16 @@ def wipe_directory(directorio):
     disk_info = get_disk_info(directorio)
     errores = []
     
+    # Asegurar permisos de lectura/escritura/ejecución en los directorios antes del recorrido inverso
+    for root, dirs, _ in os.walk(directorio, topdown=True):
+        asegurar_escritura(root)
+        for d in dirs:
+            subdir_top = os.path.join(root, d)
+            if not os.path.islink(subdir_top):
+                asegurar_escritura(subdir_top)
+
     for root, dirs, files in os.walk(directorio, topdown=False):
+        asegurar_escritura(root)
         # Archivos
         for file in files:
             path = os.path.join(root, file)
@@ -1036,9 +1157,16 @@ def wipe_directory(directorio):
         for d in dirs:
             subdir = os.path.join(root, d)
             try:
-                asegurar_escritura(subdir)
-                os.rmdir(subdir)
-                escribir_log(f"Subdirectorio eliminado: {subdir}")
+                if os.path.islink(subdir):
+                    try:
+                        os.unlink(subdir)
+                    except OSError:
+                        os.rmdir(subdir)
+                    escribir_log(f"Enlace simbólico a directorio eliminado: {subdir}")
+                else:
+                    asegurar_escritura(subdir)
+                    os.rmdir(subdir)
+                    escribir_log(f"Subdirectorio eliminado: {subdir}")
             except Exception as e:
                 msg = f"No se pudo eliminar subdirectorio {subdir}: {e}"
                 escribir_log(msg)
@@ -1071,7 +1199,6 @@ if __name__ == "__main__":
 | (____/\ | ) \ \__ | )   ( | /\____) | | (____/\
 (_______/ |/   \__/ |/     \| \_______) (_______/
 
-Version: 1.0.1
 Powered by parablan
 Hector Alejandro Parada Blanco
 
@@ -1113,7 +1240,9 @@ Método híbrido: AES-GCM + DoD Short + Borrado de archivos
                     total_archivos += len(f_list)
                     for f_nom in f_list:
                         try:
-                            total_bytes += os.path.getsize(os.path.join(r, f_nom))
+                            full_p = os.path.join(r, f_nom)
+                            if not os.path.islink(full_p) and os.path.isfile(full_p):
+                                total_bytes += os.path.getsize(full_p)
                         except Exception:
                             pass
                 tam_mb = total_bytes / (1024 * 1024)
