@@ -453,88 +453,108 @@ def create_pdf_report(directory, disk_info, hashes=None, status="EXITOSO", error
     """
     Punto 2: Genera el informe técnico de borrado seguro reflejando fielmente el estado real
     (EXITOSO, INCOMPLETO o FALLIDO) y documentando cualquier error o advertencia registrada.
+    Compatible con todas las versiones de fpdf (1.7.x) y fpdf2 (2.0 a 2.8+).
     """
     try:
+        import inspect
         pdf = FPDF()
-        pdf.set_margins(left=15, top=20, right=15)
+        pdf.set_margins(15, 20, 15)
         
+        cell_params = inspect.signature(pdf.cell).parameters
+        has_new_xy = "new_x" in cell_params
+        multi_params = inspect.signature(pdf.multi_cell).parameters
+        has_markdown = "markdown" in multi_params
+
+        def add_line(w, h, content, align='L'):
+            txt_clean = sanitize_pdf_str(content)
+            if has_new_xy:
+                pdf.cell(w, h, txt_clean, new_x="LMARGIN", new_y="NEXT", align=align)
+            else:
+                pdf.cell(w, h, txt_clean, 0, 1, align)
+
         pdf.add_page()
-        pdf.set_font("Helvetica", size=12)
+        pdf.set_font("Helvetica", "", 12)
         
         logo_path = get_resource_path("logo.png")
         if os.path.exists(logo_path):
             pdf.image(logo_path, x=16, y=17, w=40)
             pdf.ln(10)
-        pdf.set_font("Helvetica", size=8)
-        pdf.cell(0, 10, text="Powered by parablan", new_x="LMARGIN", new_y="NEXT", align='L')
+        pdf.set_font("Helvetica", "", 8)
+        add_line(0, 10, "Powered by parablan", align='L')
         pdf.ln(7)
 
         pdf.set_font("Helvetica", "B", 14)
-        pdf.set_text_color(0,51,102)
-        pdf.cell(0, 10, text="INFORME TÉCNICO DE BORRADO SEGURO", new_x="LMARGIN", new_y="NEXT", align='C')
+        pdf.set_text_color(0, 51, 102)
+        add_line(0, 10, "INFORME TÉCNICO DE BORRADO SEGURO", align='C')
         pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(0, 5, text="Constancia de sanitización de almacenamiento y destrucción irreversible de datos", new_x="LMARGIN", new_y="NEXT", align='C')
+        add_line(0, 5, "Constancia de sanitización de almacenamiento y destrucción irreversible de datos", align='C')
         pdf.ln(10)
 
         pdf.set_font("Helvetica", "B", 12)
-        pdf.cell(0, 10, text="| Información General", new_x="LMARGIN", new_y="NEXT", align='L')
+        add_line(0, 10, "| Información General", align='L')
         pdf.ln(2)
         
-        pdf.set_font("Helvetica", size=10)
+        pdf.set_font("Helvetica", "", 10)
         pdf.set_text_color(0, 0, 0)
-        pdf.cell(0, 5, text=f"Fecha y Hora: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", new_x="LMARGIN", new_y="NEXT")
-        pdf.cell(0, 5, text=f"Sistema operativo donde se realizó el borrado: {sanitize_pdf_str(plataforma)}", new_x="LMARGIN", new_y="NEXT")
-        pdf.cell(0, 5, text=f"Unidad o directorio borrado: {sanitize_pdf_str(directory)}", new_x="LMARGIN", new_y="NEXT")
-        pdf.cell(0, 5, text="Método híbrido: AES-GCM + DoD Short + Eliminación", new_x="LMARGIN", new_y="NEXT")
+        add_line(0, 5, f"Fecha y Hora: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+        add_line(0, 5, f"Sistema operativo donde se realizó el borrado: {plataforma}")
+        add_line(0, 5, f"Unidad o directorio borrado: {directory}")
+        add_line(0, 5, "Método híbrido: AES-GCM + DoD Short + Eliminación")
         pdf.ln(2)
         
         pdf.set_font("Helvetica", "B", 12)
-        pdf.set_text_color(0,51,102)
-        pdf.cell(0, 10, text="| Información del Dispositivo", new_x="LMARGIN", new_y="NEXT")
-        pdf.set_font("Helvetica", size=10)
+        pdf.set_text_color(0, 51, 102)
+        add_line(0, 10, "| Información del Dispositivo")
+        pdf.set_font("Helvetica", "", 10)
         pdf.set_text_color(0, 0, 0)
-        pdf.cell(0, 5, text=f"Marca: {sanitize_pdf_str(disk_info.get('Brand', 'Unknown'))}", new_x="LMARGIN", new_y="NEXT")
-        pdf.cell(0, 5, text=f"Modelo: {sanitize_pdf_str(disk_info.get('Model', 'Unknown'))}", new_x="LMARGIN", new_y="NEXT")
-        pdf.cell(0, 5, text=f"Serial: {sanitize_pdf_str(disk_info.get('Serial', 'Unknown'))}", new_x="LMARGIN", new_y="NEXT")
-        pdf.cell(0, 5, text=f"Capacidad: {sanitize_pdf_str(disk_info.get('Size', 'Unknown'))}", new_x="LMARGIN", new_y="NEXT")
+        add_line(0, 5, f"Marca: {disk_info.get('Brand', 'Unknown')}")
+        add_line(0, 5, f"Modelo: {disk_info.get('Model', 'Unknown')}")
+        add_line(0, 5, f"Serial: {disk_info.get('Serial', 'Unknown')}")
+        add_line(0, 5, f"Capacidad: {disk_info.get('Size', 'Unknown')}")
         pdf.ln(7)
 
         if hashes:
             pdf.ln(2)
             pdf.set_font("Helvetica", "B", 10)
-            pdf.cell(0, 5, text="Verificación de Integridad (SHA-256 · Sectores Críticos MBR/GPT)", new_x="LMARGIN", new_y="NEXT")
-            pdf.set_font("Helvetica", size=9)
-            pdf.cell(0, 5, text=f"Hash Inicial (Cabeceras Originales): {hashes.get('initial')}", new_x="LMARGIN", new_y="NEXT")
-            pdf.cell(0, 5, text=f"Hash Final   (Cabeceras Sanitizadas): {hashes.get('final')}", new_x="LMARGIN", new_y="NEXT")
-            pdf.set_font("Helvetica", size=8)
-            pdf.cell(0, 4, text="Metodología: Verificación de destrucción de estructuras maestras según NIST SP 800-88 Rev. 1", new_x="LMARGIN", new_y="NEXT")
+            add_line(0, 5, "Verificación de Integridad (SHA-256 · Sectores Críticos MBR/GPT)")
+            pdf.set_font("Helvetica", "", 9)
+            add_line(0, 5, f"Hash Inicial (Cabeceras Originales): {hashes.get('initial')}")
+            add_line(0, 5, f"Hash Final   (Cabeceras Sanitizadas): {hashes.get('final')}")
+            pdf.set_font("Helvetica", "", 8)
+            add_line(0, 4, "Metodología: Verificación de destrucción de estructuras maestras según NIST SP 800-88 Rev. 1")
             pdf.ln(2)
         
         pdf.set_font("Helvetica", "B", 12)
-        pdf.set_text_color(0,51,102)
+        pdf.set_text_color(0, 51, 102)
         if status == "EXITOSO":
-            pdf.cell(0, 10, text="| DICTAMEN: El proceso de borrado seguro ha finalizado Exitosamente.", new_x="LMARGIN", new_y="NEXT", align='L')
+            add_line(0, 10, "| DICTAMEN: El proceso de borrado seguro ha finalizado Exitosamente.", align='L')
         elif status == "INCOMPLETO":
-            pdf.cell(0, 10, text="| DICTAMEN: El proceso ha finalizado con Advertencias.", new_x="LMARGIN", new_y="NEXT", align='L')
+            add_line(0, 10, "| DICTAMEN: El proceso ha finalizado con Advertencias.", align='L')
         else:
-            pdf.cell(0, 10, text="| DICTAMEN: El proceso de borrado seguro ha Fallado.", new_x="LMARGIN", new_y="NEXT", align='L')
+            add_line(0, 10, "| DICTAMEN: El proceso de borrado seguro ha Fallado.", align='L')
         pdf.ln(2)
 
         if errores:
             pdf.set_font("Helvetica", "B", 9)
             pdf.set_text_color(0, 0, 0)
-            pdf.cell(0, 5, text="Incidencias documentadas durante el proceso:", new_x="LMARGIN", new_y="NEXT")
-            pdf.set_font("Helvetica", size=8)
+            add_line(0, 5, "Incidencias documentadas durante el proceso:")
+            pdf.set_font("Helvetica", "", 8)
             for err in errores[:5]:
-                pdf.cell(0, 4, text=f"· {sanitize_pdf_str(err)[:95]}", new_x="LMARGIN", new_y="NEXT")
+                add_line(0, 4, f"· {str(err)[:95]}")
             if len(errores) > 5:
-                pdf.cell(0, 4, text=f"· ... y {len(errores) - 5} incidencias adicionales registradas en el log.", new_x="LMARGIN", new_y="NEXT")
+                add_line(0, 4, f"· ... y {len(errores) - 5} incidencias adicionales registradas en el log.")
             pdf.ln(2)
 
-        pdf.set_font("Helvetica", size=10)
+        pdf.set_font("Helvetica", "", 10)
         pdf.set_text_color(0, 0, 0)
         log_display = sanitize_pdf_str(os.path.basename(LOG_FILE))
-        pdf.multi_cell(0, 5, text=f"El detalle completo de los eventos y archivos procesados durante la sanitización se encuentra documentado en el archivo **{log_display}**, generado automáticamente. Este archivo contiene trazabilidad cronológica completa para fines de auditoría técnica y verificación de cumplimiento normativo.", markdown=True, align='J')
+        texto_final = sanitize_pdf_str(
+            f"El detalle completo de los eventos y archivos procesados durante la sanitización se encuentra documentado en el archivo **{log_display}**, generado automáticamente. Este archivo contiene trazabilidad cronológica completa para fines de auditoría técnica y verificación de cumplimiento normativo."
+        )
+        if has_markdown:
+            pdf.multi_cell(0, 5, texto_final, markdown=True, align='J')
+        else:
+            pdf.multi_cell(0, 5, texto_final.replace("**", ""), 0, 'J')
 
         filename = os.path.join(get_output_dir(), f"reporte_borrado_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf")
         pdf.output(filename)
