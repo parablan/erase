@@ -511,7 +511,6 @@ def create_pdf_report(directory, disk_info, hashes=None, status="EXITOSO", error
         add_line(0, 5, f"Modelo: {disk_info.get('Model', 'Unknown')}")
         add_line(0, 5, f"Serial: {disk_info.get('Serial', 'Unknown')}")
         add_line(0, 5, f"Capacidad: {disk_info.get('Size', 'Unknown')}")
-        pdf.ln(7)
 
         if hashes:
             pdf.ln(2)
@@ -521,8 +520,8 @@ def create_pdf_report(directory, disk_info, hashes=None, status="EXITOSO", error
             add_line(0, 5, f"Hash Inicial (Cabeceras Originales): {hashes.get('initial')}")
             add_line(0, 5, f"Hash Final   (Cabeceras Sanitizadas): {hashes.get('final')}")
             pdf.set_font("Helvetica", "", 8)
-            add_line(0, 4, "Metodología: Verificación de destrucción de estructuras maestras según NIST SP 800-88 Rev. 1")
-            pdf.ln(2)
+        
+        pdf.ln(2)
         
         pdf.set_font("Helvetica", "B", 12)
         pdf.set_text_color(0, 51, 102)
@@ -537,7 +536,7 @@ def create_pdf_report(directory, disk_info, hashes=None, status="EXITOSO", error
         if errores:
             pdf.set_font("Helvetica", "B", 9)
             pdf.set_text_color(0, 0, 0)
-            add_line(0, 5, "Incidencias documentadas durante el proceso:")
+            add_line(0, 5, "Detalles:")
             pdf.set_font("Helvetica", "", 8)
             for err in errores[:5]:
                 add_line(0, 4, f"· {str(err)[:95]}")
@@ -1286,7 +1285,7 @@ Método híbrido: AES-GCM + DoD Short + Borrado de archivos
             print("\n" + "=" * 70)
             print("¡ATENCIÓN! ACCESO DENEGADO - SE REQUIEREN PERMISOS DE ADMINISTRADOR")
             print("Para acceder y borrar discos físicos completos es OBLIGATORIO")
-            print("ejecutar este script con privilegios de Administrador (Root en Linux).")
+            print("ejecutar este script con privilegios de Administrador.")
             print("=" * 70)
             if IS_WINDOWS:
                 resp = input("\n¿Desea relanzar el script como Administrador automáticamente? (S/N): ").strip().lower()
