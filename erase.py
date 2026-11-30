@@ -562,10 +562,29 @@ def create_pdf_report(directory, disk_info, hashes=None, status="EXITOSO", error
         escribir_log(f"Error generando PDF: {e}")
 
 def escribir_log(mensaje):
-    # Escribir mensaje en pantalla y en log.txt
-    print(mensaje)
+    """Escribe mensaje en pantalla y en el archivo de log con marca de tiempo [YYYY-MM-DD HH:MM:SS] para auditoría."""
+    timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    texto = str(mensaje)
+
+    prefijo_nl = ""
+    while texto.startswith("\n"):
+        prefijo_nl += "\n"
+        texto = texto[1:]
+
+    sufijo_nl = ""
+    while texto.endswith("\n"):
+        sufijo_nl += "\n"
+        texto = texto[:-1]
+
+    if texto:
+        lineas = [f"[{timestamp}] {linea}" for linea in texto.splitlines()]
+        salida = prefijo_nl + "\n".join(lineas) + sufijo_nl
+    else:
+        salida = str(mensaje)
+
+    print(salida)
     with open(LOG_FILE, "a", encoding="utf-8") as log:
-        log.write(mensaje + "\n")
+        log.write(salida + "\n")
 
 def encabezado_log(directorio):
     ahora = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1042,6 +1061,7 @@ def wipe_physical_drive_dod_short(drive_info):
                 else:
                     escribir_log(f"Paso 5/6 (DoD Pasada {i}/3): Patrón 0x{patron.hex()}...")
                 escribir_patron(f, size, patron, bloque=1024*1024)
+                escribir_log(f"Paso 5/6 (DoD Pasada {i}/3) completada.")
     except Exception as e:
         msg = f"Error en paso DoD: {e}"
         escribir_log(msg)
