@@ -518,7 +518,7 @@ def create_pdf_report(directory, disk_info, hashes=None, status="EXITOSO", error
             add_line(0, 5, "Verificación de Integridad (SHA-256 · Sectores Críticos MBR/GPT)")
             pdf.set_font("Helvetica", "", 9)
             add_line(0, 5, f"Hash Inicial (Cabeceras Originales): {hashes.get('initial')}")
-            add_line(0, 5, f"Hash Final   (Cabeceras Sanitizadas): {hashes.get('final')}")
+            add_line(0, 5, f"Hash Final  (Cabeceras Sanitizadas): {hashes.get('final')}")
             pdf.set_font("Helvetica", "", 8)
         
         pdf.ln(2)
